@@ -3321,6 +3321,21 @@ function _buildEcoSearchUserRowHtml(targetU, myU, myFollowing, myFollowers) {
     `;
 }
 
+function _isUserDiscoverableInSearch(u, myU, myBlocked) {
+    if (!u || !u.username || !myU || !myU.username) return false;
+    const uKey = _normAppUserKey(u.username);
+    const myKey = _normAppUserKey(myU.username);
+    if (!uKey || uKey === myKey) return false;
+    if (myU.role === "master") return true;
+    if (u.status && u.status !== "Aktif") return false;
+    if (myBlocked.includes(uKey) || u.blockedViewer) return false;
+    const isOfficial = (u.role === "master" || u.role === "administrasi");
+    if (isOfficial) return true;
+    const priv = typeof getUserPrivacy === "function" ? getUserPrivacy(u) : { allowSearchDiscovery: true };
+    if (priv.allowSearchDiscovery === false) return false;
+    return true;
+}
+
 function onEcoUserSearchInput() {
     const inp = document.getElementById("eco-user-search-inp");
     const clr = document.getElementById("eco-user-search-clear");
@@ -3331,29 +3346,20 @@ function onEcoUserSearchInput() {
     const q = inp.value.trim().toLowerCase().replace(/^@/, "");
     if (clr) clr.classList.toggle("hide", !q);
 
-    const myKey = _normAppUserKey(myU.username);
-    const isFounderViewer = myU.role === "master";
     const myBlocked = typeof getBlockedUsersList === "function" ? getBlockedUsersList(myU) : [];
     const myFollowing = typeof _getFollowingListForUser === "function" ? _getFollowingListForUser(myU) : [];
     const myFollowers = typeof _getFollowersListForUser === "function" ? _getFollowersListForUser(myU) : [];
 
-    const searchableUsers = (db.users || []).filter(u => {
-        if (!u || !u.username) return false;
-        const uKey = _normAppUserKey(u.username);
-        if (uKey === myKey) return false;
-        if (!isFounderViewer) {
-            if (u.status && u.status !== "Aktif") return false;
-            if (myBlocked.includes(uKey) || u.blockedViewer) return false;
-            const priv = typeof getUserPrivacy === "function" ? getUserPrivacy(u) : { allowSearchDiscovery: true };
-            if (!priv.allowSearchDiscovery && u.role !== "master" && u.role !== "administrasi") return false;
-        }
-        return true;
-    });
+    const searchableUsers = (db.users || []).filter(u => _isUserDiscoverableInSearch(u, myU, myBlocked));
 
     if (!q) {
         const recentKeys = _getRecentUserSearches();
-        const recentUsers = recentKeys.map(k => searchableUsers.find(u => _normAppUserKey(u.username) === k)).filter(Boolean);
-        const suggestedOfficial = searchableUsers.filter(u => (u.role === "master" || u.role === "administrasi") && !recentKeys.includes(_normAppUserKey(u.username))).slice(0, 3);
+        const recentUsers = recentKeys
+            .map(k => searchableUsers.find(u => _normAppUserKey(u.username) === k))
+            .filter(u => u && _isUserDiscoverableInSearch(u, myU, myBlocked));
+        const suggestedOfficial = searchableUsers
+            .filter(u => (u.role === "master" || u.role === "administrasi") && !recentKeys.includes(_normAppUserKey(u.username)))
+            .slice(0, 3);
         const combined = [...recentUsers, ...suggestedOfficial];
 
         if (!combined.length) {
@@ -3370,6 +3376,7 @@ function onEcoUserSearchInput() {
     }
 
     const matches = searchableUsers.filter(u => {
+        if (!_isUserDiscoverableInSearch(u, myU, myBlocked)) return false;
         const nm = String(u.name || "").toLowerCase();
         const un = String(u.username || "").toLowerCase();
         const canSeeHandle = typeof canSeeUserHandle !== "function" || canSeeUserHandle(u);

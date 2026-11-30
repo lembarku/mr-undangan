@@ -192,10 +192,13 @@ function getChatThreads() {
     // 3. USER BIASA / ADMIN CABANG: Melihat thread CS Tim Administrasi, thread Privat Founder, dan DM teman yang diikuti
     const myKey = _normChatKey(currentSessionUser || guestChatId);
     const myFounderThread = _buildFounderPrivateThreadId(myKey);
+    const founderObj = (db.users || []).find(x => x && x.role === "master");
+    const founderKey = _normChatKey((founderObj && founderObj.username) || FOUNDER_USERNAME);
     const map = {};
 
     (db.chats || []).forEach(c => {
         const rawThread = String(c.threadUser || "");
+        const senderKey = _normChatKey(c.sender || "");
         let threadKey = "";
         let contactUname = "";
         let isFounderDirect = false;
@@ -206,9 +209,14 @@ function getChatThreads() {
             const other = parts[0] === myKey ? parts[1] : parts[0];
             threadKey = rawThread;
             contactUname = other;
-        } else if (rawThread === myFounderThread || (curU && curU.role === "cabang" && _normChatKey(rawThread || c.sender) === myKey)) {
+        } else if (
+            rawThread === myFounderThread ||
+            c.channel === "founder_private" ||
+            (curU && curU.role === "cabang" && _normChatKey(rawThread || c.sender) === myKey) ||
+            (c.role === "master" && _normChatKey(rawThread) === myKey && senderKey === founderKey)
+        ) {
             threadKey = myFounderThread;
-            contactUname = _normChatKey(FOUNDER_USERNAME);
+            contactUname = founderKey || _normChatKey(FOUNDER_USERNAME);
             isFounderDirect = true;
         } else {
             if (_normChatKey(rawThread || c.sender) !== myKey) return;
@@ -223,7 +231,7 @@ function getChatThreads() {
                 threadUser: threadKey,
                 contactUsername: contactUname,
                 displayName: isFounderDirect
-                    ? "Founder Lembarku (Privat)"
+                    ? ((targetObj && targetObj.name) ? `${targetObj.name} (Founder)` : "Founder Lembarku (Privat)")
                     : isSupport
                         ? "Tim Administrasi (CS)"
                         : ((targetObj && targetObj.name) || contactUname),
@@ -523,6 +531,7 @@ function _openUserProfileFromChat(threadUser) {
 
 function exitChatThreadToList() {
     activeMasterChatThread = null;
+    window.__LOCKED_FOUNDER_CHAT__ = false;
     tempChatAttachment = "";
     renderFullChatOverlay();
 }
@@ -623,10 +632,12 @@ async function openFullChatOverlay(targetThread = null, skipHistoryPush = false)
             }
             activeMasterChatThread = _normChatKey(rawT);
         } else {
-            if (rawT === "founder_private" || _isFounderKey(rawT)) {
+            if (rawT === "founder_private" || _isFounderKey(rawT) || rawT.startsWith("founder__")) {
+                window.__LOCKED_FOUNDER_CHAT__ = true;
                 activeMasterChatThread = _buildFounderPrivateThreadId(u.username);
             } else if (rawT === "admin_support" || _isAdminStaffKey(rawT)) {
-                activeMasterChatThread = u.role === "cabang" ? _buildFounderPrivateThreadId(u.username) : "admin_support";
+                if (u.role === "cabang") { window.__LOCKED_FOUNDER_CHAT__ = true; activeMasterChatThread = _buildFounderPrivateThreadId(u.username); }
+                else { window.__LOCKED_FOUNDER_CHAT__ = false; activeMasterChatThread = "admin_support"; }
             } else if (rawT.startsWith("dm_") || rawT.startsWith("founder__")) {
                 activeMasterChatThread = rawT;
             } else {
@@ -669,6 +680,7 @@ function closeFullChatOverlay(fromHistory = false) {
     document.body.style.overflow = "";
     tempChatAttachment = "";
     activeMasterChatThread = null;
+    window.__LOCKED_FOUNDER_CHAT__ = false;
     window.openedFromChatThread = null;
     window._chatOriginView = null;
     if (typeof scheduleAdaptivePoll === "function") scheduleAdaptivePoll();
@@ -883,12 +895,25 @@ function renderFullChatMessagesOnly() {
         } else {
             msgs = (db.chats || []).filter(c => !String(c.threadUser || "").startsWith("founder__") && _normChatKey(c.threadUser || c.sender) === _normChatKey(curTh));
         }
-    } else if (activeMasterChatThread && (String(activeMasterChatThread).startsWith("dm_") || String(activeMasterChatThread).startsWith("founder__"))) {
+    } else if (activeMasterChatThread && String(activeMasterChatThread).startsWith("dm_")) {
         const curTh = String(activeMasterChatThread);
-        const isCabSelf = !!(u && u.role === "cabang" && curTh.startsWith("founder__"));
-        msgs = (db.chats || []).filter(c => String(c.threadUser || "") === curTh || (isCabSelf && !String(c.threadUser || "").startsWith("dm_") && _normChatKey(c.threadUser || c.sender) === myKey));
+        msgs = (db.chats || []).filter(c => String(c.threadUser || "") === curTh);
+    } else if (activeMasterChatThread && String(activeMasterChatThread).startsWith("founder__")) {
+        const curTh = String(activeMasterChatThread);
+        const isCabSelf = !!(u && u.role === "cabang");
+        msgs = (db.chats || []).filter(c => {
+            const ct = String(c.threadUser || "");
+            if (ct === curTh) return true;
+            if (c.channel === "founder_private" && (_normChatKey(ct) === myKey || _normChatKey(c.sender) === myKey)) return true;
+            if (isCabSelf && !ct.startsWith("dm_") && _normChatKey(ct || c.sender) === myKey && c.channel !== "cs_desk") return true;
+            return false;
+        });
     } else {
-        msgs = (db.chats || []).filter(c => !String(c.threadUser || "").startsWith("dm_") && !String(c.threadUser || "").startsWith("founder__") && _normChatKey(c.threadUser || c.sender) === myKey);
+        msgs = (db.chats || []).filter(c => {
+            const ct = String(c.threadUser || "");
+            if (ct.startsWith("dm_") || ct.startsWith("founder__") || c.channel === "founder_private") return false;
+            return _normChatKey(ct || c.sender) === myKey;
+        });
     }
 
     let lastStaffReplyTs = 0;
@@ -1007,8 +1032,9 @@ async function sendUserChatMessage(e) {
     const myKey = _normChatKey(currentSessionUser || guestChatId);
     const curTh = String(activeMasterChatThread || "");
     const isDmPeer = curTh.startsWith("dm_");
-    const isFounderPriv = curTh.startsWith("founder__") || (u && u.role === "cabang");
+    const isFounderPriv = curTh.startsWith("founder__") || (u && u.role === "cabang") || window.__LOCKED_FOUNDER_CHAT__ === true;
     const targetThreadUser = isDmPeer ? curTh : isFounderPriv ? _buildFounderPrivateThreadId(myKey) : myKey;
+    if (isFounderPriv) activeMasterChatThread = targetThreadUser;
 
     const cid = "cm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
     const localMsg = {

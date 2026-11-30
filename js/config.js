@@ -785,7 +785,6 @@ function getUserPrivacy(uObj) {
     const serverRaw = (uObj && uObj.privacy && typeof uObj.privacy === "object") ? uObj.privacy : {};
     const uname = uObj && uObj.username ? String(uObj.username).trim().toLowerCase() : "";
     const curKey = currentSessionUser ? String(currentSessionUser).trim().toLowerCase() : "";
-    // Gabungkan cache lokal khusus milik akun yang sedang login agar field privasi baru tidak pernah ter-reset oleh server lama
     const localRaw = (uname && curKey && uname === curKey) ? (_getLocalPrivacyCache(uname) || {}) : {};
     const raw = Object.assign({}, serverRaw, localRaw);
     return {
@@ -793,7 +792,7 @@ function getUserPrivacy(uObj) {
         showFollowers: raw.showFollowers !== false,
         showFollowing: raw.showFollowing !== false,
         showUsername: raw.showUsername !== false,
-        allowSearchDiscovery: raw.allowSearchDiscovery !== false,
+        allowSearchDiscovery: raw.allowSearchDiscovery === false ? false : (raw.allowSearchDiscovery !== false),
         showOnlineStatus: raw.showOnlineStatus !== false,
         showContact: raw.showContact === true,
         showInChatContacts: raw.showInChatContacts !== false,
